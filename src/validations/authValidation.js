@@ -3,11 +3,12 @@ const { body } = require("express-validator");
 
 // ============================================
 // KONSTANTA VALIDASI
+// Sesuai struktur database SRS FIX
 // ============================================
 
 const MAX_NAME_LENGTH = 100;
 
-const MAX_EMAIL_LENGTH = 254;
+const MAX_EMAIL_LENGTH = 120;
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -36,9 +37,16 @@ function normalizeName(value) {
 // VALIDASI NAMA LENGKAP
 // ============================================
 
-function nameValidation() {
+function nameValidation(isOptional = false) {
 
-    return body("name")
+    const validator = body("name");
+
+    if (isOptional) {
+
+        validator.optional();
+    }
+
+    return validator
 
         .isString()
         .withMessage(
@@ -66,6 +74,7 @@ function nameValidation() {
         .withMessage(
             "Nama lengkap tidak boleh mengandung angka atau karakter yang tidak valid."
         )
+        .bail()
 
         .custom((value) => {
 
@@ -84,9 +93,16 @@ function nameValidation() {
 // VALIDASI EMAIL
 // ============================================
 
-function emailValidation() {
+function emailValidation(isOptional = false) {
 
-    return body("email")
+    const validator = body("email");
+
+    if (isOptional) {
+
+        validator.optional();
+    }
+
+    return validator
 
         .isString()
         .withMessage(
@@ -95,6 +111,11 @@ function emailValidation() {
         .bail()
 
         .trim()
+
+        .customSanitizer((value) => {
+
+            return value.toLowerCase();
+        })
 
         .notEmpty()
         .withMessage(
@@ -106,20 +127,14 @@ function emailValidation() {
             max: MAX_EMAIL_LENGTH
         })
         .withMessage(
-            "Email maksimal 254 karakter."
+            "Email maksimal 120 karakter."
         )
         .bail()
 
         .isEmail()
         .withMessage(
             "Format email tidak valid."
-        )
-        .bail()
-
-        .customSanitizer((value) => {
-
-            return value.toLowerCase();
-        });
+        );
 }
 
 // ============================================
@@ -152,7 +167,8 @@ function passwordValidation() {
             }
 
             if (
-                value.length < MIN_PASSWORD_LENGTH
+                Array.from(value).length <
+                MIN_PASSWORD_LENGTH
             ) {
 
                 throw new Error(
@@ -267,13 +283,60 @@ const logoutValidation = [
 
 // ============================================
 // VALIDASI EDIT PROFIL
+// Mendukung PATCH /api/me
 // ============================================
 
 const updateProfileValidation = [
 
-    nameValidation(),
+    body().custom((value) => {
 
-    emailValidation()
+        if (
+            !value ||
+            typeof value !== "object" ||
+            Array.isArray(value)
+        ) {
+
+            throw new Error(
+                "Data perubahan profil tidak valid."
+            );
+        }
+
+        const allowedFields = [
+            "name",
+            "email"
+        ];
+
+        const submittedFields =
+            Object.keys(value);
+
+        if (submittedFields.length === 0) {
+
+            throw new Error(
+                "Masukkan nama atau email yang ingin diperbarui."
+            );
+        }
+
+        const invalidFields =
+            submittedFields.filter((field) => {
+
+                return !allowedFields.includes(
+                    field
+                );
+            });
+
+        if (invalidFields.length > 0) {
+
+            throw new Error(
+                "Profil hanya mengizinkan perubahan nama dan email."
+            );
+        }
+
+        return true;
+    }),
+
+    nameValidation(true),
+
+    emailValidation(true)
 
 ];
 
