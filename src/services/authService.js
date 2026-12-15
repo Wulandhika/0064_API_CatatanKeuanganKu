@@ -6,17 +6,12 @@ const { pool } = require("../config/db");
 const jwtConfig = require("../config/jwt");
 
 const {
+    validateUserId,
     generateTokenPair,
     verifyRefreshToken,
-    hashRefreshToken,
-    compareRefreshToken
+    compareRefreshToken,
+    compareAccessSession
 } = require("../utils/token");
-
-// ============================================
-// KONFIGURASI SESI
-// ============================================
-
-const MAX_ACTIVE_SESSIONS = 20;
 
 // ============================================
 // CUSTOM AUTHENTICATION ERROR
@@ -27,7 +22,6 @@ function createError(status, message, code) {
     const error = new Error(message);
 
     error.status = status;
-
     error.code = code;
 
     return error;
@@ -41,7 +35,7 @@ function formatUser(user) {
 
     return {
 
-        id: user.id,
+        id: validateUserId(user.id),
 
         name: user.name,
 
@@ -79,6 +73,8 @@ async function runTransaction(callback) {
 
     let transactionStarted = false;
 
+    let releaseError = null;
+
     try {
 
         await client.query("BEGIN");
@@ -103,144 +99,136 @@ async function runTransaction(callback) {
 
             } catch (rollbackError) {
 
-                client.release(rollbackError);
-
-                clientReleased = true;
+                releaseError = rollbackError;
             }
+
+        } else {
+
+            releaseError = error;
         }
 
         throw error;
 
     } finally {
 
-        if (!clientReleased) {
-
-            client.release();
-        }
+        client.release(releaseError || undefined);
     }
 }
 
 // ============================================
-// MEMBERSIHKAN SESI KEDALUWARSA
+// ERROR LOGIN
 // ============================================
 
-function cleanExpiredSessions(sessions) {
+function invalidCredentials() {
 
-    const currentTime = Math.floor(
-        Date.now() / 1000
+    return createError(
+
+        401,
+
+        "Email atau kata sandi salah.",
+
+        "INVALID_CREDENTIALS"
+
     );
-
-    const activeSessions = {};
-
-    if (
-        !sessions ||
-        typeof sessions !== "object" ||
-        Array.isArray(sessions)
-    ) {
-
-        return activeSessions;
-    }
-
-    for (const [sessionId, session] of Object.entries(sessions)) {
-
-        if (
-            session &&
-            Number.isSafeInteger(session.expires_at) &&
-            session.expires_at > currentTime &&
-            typeof session.token_hash === "string" &&
-            /^[0-9a-f]{64}$/i.test(session.token_hash)
-        ) {
-
-            activeSessions[sessionId] = session;
-        }
-    }
-
-    return activeSessions;
 }
 
 // ============================================
-// MEMBATASI JUMLAH SESI AKTIF
+// MENYIMPAN REFRESH TOKEN AKTIF
 // ============================================
 
-function limitActiveSessions(sessions) {
-
-    const sessionIds = Object.keys(sessions);
-
-    sessionIds.sort((first, second) => {
-
-        return (
-            (sessions[first].last_used_at || 0) -
-            (sessions[second].last_used_at || 0)
-        );
-    });
-
-    while (
-        sessionIds.length >= MAX_ACTIVE_SESSIONS
-    ) {
-
-        const oldestSessionId =
-            sessionIds.shift();
-
-        delete sessions[oldestSessionId];
-    }
-
-    return sessions;
-}
-
-// ============================================
-// MEMBUAT DATA SESI
-// ============================================
-
-function createSessionData(refreshToken) {
-
-    const payload = verifyRefreshToken(
-        refreshToken
-    );
-
-    const currentTime = Math.floor(
-        Date.now() / 1000
-    );
-
-    return {
-
-        token_hash: hashRefreshToken(
-            refreshToken
-        ),
-
-        expires_at: payload.expiresAt,
-
-        last_used_at: currentTime
-
-    };
-}
-
-// ============================================
-// MENYIMPAN SESI KE DATABASE
-// ============================================
-
-async function saveSessions(
+async function saveRefreshToken(
     client,
     userId,
-    sessions
+    tokenPair
 ) {
 
     await client.query(
 
         `
         UPDATE users
-        SET refresh_sessions = $1::jsonb
-        WHERE id = $2
+        SET
+            refresh_token_hash = $1,
+            refresh_expires_at = $2
+        WHERE id = $3
         `,
 
         [
-            JSON.stringify(sessions),
+            tokenPair.refreshTokenHash,
+            tokenPair.refreshExpiresAt,
             userId
         ]
     );
 }
 
 // ============================================
+// MENCABUT REFRESH TOKEN
+// ============================================
+
+async function revokeRefreshToken(
+    client,
+    userId
+) {
+
+    await client.query(
+
+        `
+        UPDATE users
+        SET
+            refresh_token_hash = NULL,
+            refresh_expires_at = NULL
+        WHERE id = $1
+        `,
+
+        [userId]
+    );
+}
+
+// ============================================
+// MEMERIKSA MASA BERLAKU SESI
+// ============================================
+
+function validateActiveSession(user) {
+
+    if (
+        !user.refresh_token_hash ||
+        !user.refresh_expires_at
+    ) {
+
+        throw createError(
+
+            401,
+
+            "Sesi login sudah tidak aktif. Silakan login kembali.",
+
+            "SESSION_REVOKED"
+
+        );
+    }
+
+    const expiresAt = new Date(
+        user.refresh_expires_at
+    ).getTime();
+
+    if (
+        !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now()
+    ) {
+
+        throw createError(
+
+            401,
+
+            "Sesi login telah berakhir. Silakan login kembali.",
+
+            "REFRESH_TOKEN_EXPIRED"
+
+        );
+    }
+}
+
+// ============================================
 // REGISTER PENGGUNA BARU
+// REQ-F01
 // ============================================
 
 async function register({
@@ -249,13 +237,13 @@ async function register({
     password
 }) {
 
-    const normalizedEmail =
-        email.trim().toLowerCase();
-
     const normalizedName =
         name.trim().replace(/\s+/gu, " ");
 
-    // Memeriksa email yang sudah terdaftar.
+    const normalizedEmail =
+        email.trim().toLowerCase();
+
+    // Memeriksa keunikan email.
 
     const existingUser = await pool.query(
 
@@ -275,14 +263,14 @@ async function register({
 
             409,
 
-            "Email sudah terdaftar. Silakan gunakan email lain atau masuk ke akun Anda.",
+            "Email sudah terdaftar. Silakan gunakan email lain.",
 
             "EMAIL_ALREADY_REGISTERED"
 
         );
     }
 
-    // Password tidak disimpan dalam bentuk asli.
+    // Hash password menggunakan Bcrypt.
 
     const passwordHash = await bcrypt.hash(
 
@@ -316,15 +304,18 @@ async function register({
             ]
         );
 
-        // Tidak membuat kategori, transaksi,
-        // anggaran, target tabungan, atau tagihan.
+        // Akun baru tidak memiliki kategori,
+        // transaksi, tabungan, anggaran,
+        // maupun tagihan bawaan.
 
-        return formatUser(result.rows[0]);
+        return formatUser(
+            result.rows[0]
+        );
 
     } catch (error) {
 
-        // Menangani dua registrasi email yang sama
-        // pada waktu hampir bersamaan.
+        // Menangani registrasi email duplikat
+        // yang terjadi secara bersamaan.
 
         if (
             error.code === "23505" &&
@@ -348,6 +339,7 @@ async function register({
 
 // ============================================
 // LOGIN PENGGUNA
+// REQ-F02
 // ============================================
 
 async function login({
@@ -376,20 +368,12 @@ async function login({
 
     if (result.rowCount === 0) {
 
-        throw createError(
-
-            401,
-
-            "Email atau kata sandi salah.",
-
-            "INVALID_CREDENTIALS"
-
-        );
+        throw invalidCredentials();
     }
 
     const user = result.rows[0];
 
-    // Memeriksa password menggunakan Bcrypt.
+    // Memeriksa kecocokan password.
 
     const passwordMatches = await bcrypt.compare(
 
@@ -401,21 +385,13 @@ async function login({
 
     if (!passwordMatches) {
 
-        throw createError(
-
-            401,
-
-            "Email atau kata sandi salah.",
-
-            "INVALID_CREDENTIALS"
-
-        );
+        throw invalidCredentials();
     }
 
     return runTransaction(async (client) => {
 
-        // Mengunci baris pengguna agar pembaruan
-        // sesi tidak bertabrakan.
+        // Mengunci baris akun agar proses login,
+        // refresh, dan logout tidak bertabrakan.
 
         const lockedResult = await client.query(
 
@@ -424,8 +400,7 @@ async function login({
                 id,
                 name,
                 email,
-                password_hash,
-                refresh_sessions
+                password_hash
             FROM users
             WHERE id = $1
             FOR UPDATE
@@ -436,46 +411,24 @@ async function login({
 
         if (lockedResult.rowCount === 0) {
 
-            throw createError(
-
-                401,
-
-                "Email atau kata sandi salah.",
-
-                "INVALID_CREDENTIALS"
-
-            );
+            throw invalidCredentials();
         }
 
-        const lockedUser = lockedResult.rows[0];
+        const lockedUser =
+            lockedResult.rows[0];
+
+        // Memastikan kredensial belum berubah
+        // sejak pemeriksaan password.
 
         if (
-            lockedUser.password_hash !== user.password_hash ||
-            lockedUser.email !== normalizedEmail
+            lockedUser.email !== normalizedEmail ||
+            lockedUser.password_hash !== user.password_hash
         ) {
 
-            throw createError(
-
-                401,
-
-                "Email atau kata sandi salah.",
-
-                "INVALID_CREDENTIALS"
-
-            );
+            throw invalidCredentials();
         }
 
-        // Membersihkan sesi yang sudah kedaluwarsa.
-
-        let sessions = cleanExpiredSessions(
-
-            lockedUser.refresh_sessions
-
-        );
-
-        sessions = limitActiveSessions(sessions);
-
-        // Membuat token untuk sesi login baru.
+        // Membuat pasangan JWT baru.
 
         const tokenPair = generateTokenPair(
 
@@ -483,18 +436,16 @@ async function login({
 
         );
 
-        sessions[tokenPair.sessionId] =
-            createSessionData(
-                tokenPair.refreshToken
-            );
+        // Mengganti refresh token lama.
+        // Satu akun memiliki satu sesi aktif.
 
-        await saveSessions(
+        await saveRefreshToken(
 
             client,
 
             lockedUser.id,
 
-            sessions
+            tokenPair
 
         );
 
@@ -522,7 +473,9 @@ function getRefreshPayload(refreshToken) {
 
     } catch (error) {
 
-        if (error.name === "TokenExpiredError") {
+        if (
+            error.name === "TokenExpiredError"
+        ) {
 
             throw createError(
 
@@ -548,7 +501,8 @@ function getRefreshPayload(refreshToken) {
 }
 
 // ============================================
-// REFRESH ACCESS TOKEN
+// REFRESH TOKEN ROTATION
+// REQ-F03
 // ============================================
 
 async function refresh(refreshToken) {
@@ -566,7 +520,8 @@ async function refresh(refreshToken) {
                 id,
                 name,
                 email,
-                refresh_sessions
+                refresh_token_hash,
+                refresh_expires_at
             FROM users
             WHERE id = $1
             FOR UPDATE
@@ -590,36 +545,18 @@ async function refresh(refreshToken) {
 
         const user = result.rows[0];
 
-        const sessions = cleanExpiredSessions(
+        // Memeriksa sesi yang tersimpan.
 
-            user.refresh_sessions
+        validateActiveSession(user);
 
-        );
-
-        const activeSession =
-            sessions[payload.sessionId];
-
-        if (!activeSession) {
-
-            throw createError(
-
-                401,
-
-                "Sesi login sudah tidak aktif.",
-
-                "SESSION_REVOKED"
-
-            );
-        }
-
-        // Refresh token harus sama dengan token
-        // terbaru yang tercatat pada database.
+        // Refresh token harus sama dengan
+        // token aktif yang ada di database.
 
         const tokenMatches = compareRefreshToken(
 
             refreshToken,
 
-            activeSession.token_hash
+            user.refresh_token_hash
 
         );
 
@@ -636,8 +573,7 @@ async function refresh(refreshToken) {
             );
         }
 
-        // Refresh token rotation:
-        // Access dan refresh token diganti.
+        // Membuat access dan refresh token baru.
 
         const tokenPair = generateTokenPair(
 
@@ -647,18 +583,15 @@ async function refresh(refreshToken) {
 
         );
 
-        sessions[payload.sessionId] =
-            createSessionData(
-                tokenPair.refreshToken
-            );
+        // Menimpa hash refresh token sebelumnya.
 
-        await saveSessions(
+        await saveRefreshToken(
 
             client,
 
             user.id,
 
-            sessions
+            tokenPair
 
         );
 
@@ -674,13 +607,52 @@ async function refresh(refreshToken) {
 
 // ============================================
 // LOGOUT PENGGUNA
+// REQ-F04
 // ============================================
 
-async function logout(refreshToken) {
+async function logout(
+    refreshToken,
+    authenticatedSession
+) {
+
+    // Logout harus berasal dari sesi
+    // yang sudah diautentikasi.
+
+    if (!authenticatedSession) {
+
+        throw createError(
+
+            401,
+
+            "Sesi login tidak valid.",
+
+            "SESSION_REVOKED"
+
+        );
+    }
 
     const payload = getRefreshPayload(
         refreshToken
     );
+
+    // Access dan refresh token harus
+    // berasal dari akun yang sama.
+
+    if (
+        payload.userId !==
+        validateUserId(authenticatedSession.userId)
+    ) {
+
+        throw createError(
+
+            401,
+
+            "Refresh token tidak sesuai dengan akun aktif.",
+
+            "INVALID_REFRESH_TOKEN"
+
+        );
+    }
 
     return runTransaction(async (client) => {
 
@@ -689,7 +661,8 @@ async function logout(refreshToken) {
             `
             SELECT
                 id,
-                refresh_sessions
+                refresh_token_hash,
+                refresh_expires_at
             FROM users
             WHERE id = $1
             FOR UPDATE
@@ -700,65 +673,67 @@ async function logout(refreshToken) {
 
         if (result.rowCount === 0) {
 
-            return true;
+            throw createError(
+
+                401,
+
+                "Akun pengguna tidak ditemukan.",
+
+                "USER_NOT_FOUND"
+
+            );
         }
 
         const user = result.rows[0];
 
-        const sessions = cleanExpiredSessions(
+        validateActiveSession(user);
 
-            user.refresh_sessions
-
-        );
-
-        const activeSession =
-            sessions[payload.sessionId];
-
-        // Logout yang sudah dilakukan
-        // tidak perlu diulang.
-
-        if (!activeSession) {
-
-            return true;
-        }
+        // Memastikan refresh token masih aktif.
 
         const tokenMatches = compareRefreshToken(
 
             refreshToken,
 
-            activeSession.token_hash
+            user.refresh_token_hash
 
         );
 
-        if (!tokenMatches) {
+        // Memastikan access token masih berasal
+        // dari sesi yang sama dengan database.
+
+        const sessionMatches = compareAccessSession(
+
+            authenticatedSession.sessionBinding,
+
+            user.refresh_token_hash
+
+        );
+
+        if (!tokenMatches || !sessionMatches) {
 
             throw createError(
 
                 401,
 
-                "Refresh token tidak valid.",
+                "Token tidak sesuai dengan sesi aktif.",
 
                 "INVALID_REFRESH_TOKEN"
 
             );
         }
 
-        // Hanya mencabut sesi perangkat ini.
-        // Sesi perangkat lain tetap aktif.
+        // Menghapus hash refresh token aktif.
 
-        delete sessions[payload.sessionId];
-
-        await saveSessions(
+        await revokeRefreshToken(
 
             client,
 
-            user.id,
-
-            sessions
+            user.id
 
         );
 
-        // Tidak menghapus akun atau data keuangan.
+        // Logout tidak menghapus akun maupun
+        // data keuangan milik pengguna.
 
         return true;
     });
