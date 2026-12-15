@@ -40,6 +40,23 @@ const AUTH_ERRORS = Object.freeze({
 });
 
 // ============================================
+// MENCEGAH PENYIMPANAN RESPONSE AUTENTIKASI
+// ============================================
+
+function preventCaching(res) {
+
+    res.setHeader(
+        "Cache-Control",
+        "no-store"
+    );
+
+    res.setHeader(
+        "Pragma",
+        "no-cache"
+    );
+}
+
+// ============================================
 // PENANGANAN ERROR AUTENTIKASI
 // ============================================
 
@@ -76,9 +93,13 @@ function handleAuthError(error, res, next) {
 
 // ============================================
 // REGISTER PENGGUNA BARU
+// REQ-F01
+// POST /api/auth/register
 // ============================================
 
 async function register(req, res, next) {
+
+    preventCaching(res);
 
     try {
 
@@ -124,9 +145,13 @@ async function register(req, res, next) {
 
 // ============================================
 // LOGIN PENGGUNA
+// REQ-F02
+// POST /api/auth/login
 // ============================================
 
 async function login(req, res, next) {
+
+    preventCaching(res);
 
     try {
 
@@ -142,14 +167,6 @@ async function login(req, res, next) {
             password
 
         });
-
-        // Mencegah respons berisi token
-        // disimpan oleh HTTP cache.
-
-        res.setHeader(
-            "Cache-Control",
-            "no-store"
-        );
 
         return res.status(200).json({
 
@@ -173,9 +190,13 @@ async function login(req, res, next) {
 
 // ============================================
 // REFRESH TOKEN
+// REQ-F03
+// POST /api/auth/refresh
 // ============================================
 
 async function refresh(req, res, next) {
+
+    preventCaching(res);
 
     try {
 
@@ -185,11 +206,6 @@ async function refresh(req, res, next) {
 
         const result = await authService.refresh(
             refresh_token
-        );
-
-        res.setHeader(
-            "Cache-Control",
-            "no-store"
         );
 
         return res.status(200).json({
@@ -214,18 +230,45 @@ async function refresh(req, res, next) {
 
 // ============================================
 // LOGOUT PENGGUNA
+// REQ-F04
+// POST /api/auth/logout
 // ============================================
 
 async function logout(req, res, next) {
 
+    preventCaching(res);
+
     try {
+
+        // Memastikan pengguna telah melewati
+        // middleware autentikasi.
+
+        if (!req.auth) {
+
+            return res.status(401).json({
+
+                success: false,
+
+                message: "Silakan login terlebih dahulu.",
+
+                code: "AUTH_REQUIRED"
+
+            });
+        }
 
         const {
             refresh_token
         } = req.validatedData;
 
+        // Meneruskan refresh token dan
+        // identitas sesi yang terautentikasi.
+
         await authService.logout(
-            refresh_token
+
+            refresh_token,
+
+            req.auth
+
         );
 
         return res.status(200).json({
