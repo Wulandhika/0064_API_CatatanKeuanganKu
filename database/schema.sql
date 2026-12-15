@@ -1,9 +1,9 @@
-
 BEGIN;
 
 -- ============================================
 -- DATABASE CATATANKEUANGANKU
 -- PostgreSQL
+-- Mengacu pada SRS FIX Bab 6.2 - 6.8
 -- ============================================
 
 
@@ -12,13 +12,14 @@ BEGIN;
 -- ============================================
 
 CREATE TABLE users (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
     name VARCHAR(100) NOT NULL,
-    email VARCHAR(254) NOT NULL UNIQUE,
+    email VARCHAR(120) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
 
-    refresh_sessions JSONB NOT NULL DEFAULT '{}',
+    refresh_token_hash CHAR(64),
+    refresh_expires_at TIMESTAMPTZ,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -32,8 +33,19 @@ CREATE TABLE users (
             AND email <> ''
         ),
 
-    CONSTRAINT chk_refresh_sessions
-        CHECK (JSONB_TYPEOF(refresh_sessions) = 'object')
+    CONSTRAINT chk_users_refresh_token
+        CHECK (
+            (
+                refresh_token_hash IS NULL
+                AND refresh_expires_at IS NULL
+            )
+            OR
+            (
+                refresh_token_hash IS NOT NULL
+                AND refresh_expires_at IS NOT NULL
+                AND refresh_token_hash ~ '^[0-9a-f]{64}$'
+            )
+        )
 );
 
 
@@ -42,11 +54,11 @@ CREATE TABLE users (
 -- ============================================
 
 CREATE TABLE categories (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    user_id INTEGER NOT NULL,
-    name VARCHAR(100) NOT NULL,
-    type VARCHAR(10) NOT NULL,
+    user_id BIGINT NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    type VARCHAR(7) NOT NULL,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -62,9 +74,11 @@ CREATE TABLE categories (
     CONSTRAINT chk_categories_type
         CHECK (type IN ('income', 'expense')),
 
-    CONSTRAINT uq_categories_owner_type
-        UNIQUE (user_id, id, type)
+    CONSTRAINT uq_categories_owner
+        UNIQUE (user_id, id)
 );
+
+-- Mencegah kategori duplikat pada akun yang sama.
 
 CREATE UNIQUE INDEX uq_categories_name_type
 ON categories (
@@ -79,15 +93,14 @@ ON categories (
 -- ============================================
 
 CREATE TABLE transactions (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    user_id INTEGER NOT NULL,
-    category_id INTEGER NOT NULL,
+    user_id BIGINT NOT NULL,
+    category_id BIGINT NOT NULL,
 
-    type VARCHAR(10) NOT NULL,
     amount NUMERIC(15, 2) NOT NULL,
-    date DATE NOT NULL,
-    description VARCHAR(500),
+    description VARCHAR(255),
+    transaction_date DATE NOT NULL,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -98,13 +111,10 @@ CREATE TABLE transactions (
         ON DELETE CASCADE,
 
     CONSTRAINT fk_transactions_category
-        FOREIGN KEY (user_id, category_id, type)
-        REFERENCES categories(user_id, id, type)
+        FOREIGN KEY (user_id, category_id)
+        REFERENCES categories(user_id, id)
         ON DELETE RESTRICT
         ON UPDATE RESTRICT,
-
-    CONSTRAINT chk_transactions_type
-        CHECK (type IN ('income', 'expense')),
 
     CONSTRAINT chk_transactions_amount
         CHECK (
@@ -114,7 +124,7 @@ CREATE TABLE transactions (
 );
 
 CREATE INDEX idx_transactions_user_date
-ON transactions (user_id, date);
+ON transactions (user_id, transaction_date);
 
 CREATE INDEX idx_transactions_category
 ON transactions (user_id, category_id);
@@ -125,13 +135,14 @@ ON transactions (user_id, category_id);
 -- ============================================
 
 CREATE TABLE savings_goals (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    user_id INTEGER NOT NULL,
-    name VARCHAR(100) NOT NULL,
+    user_id BIGINT NOT NULL,
+    goal_name VARCHAR(100) NOT NULL,
 
     target_amount NUMERIC(15, 2) NOT NULL,
-    saved_amount NUMERIC(15, 2) NOT NULL DEFAULT 0,
+    current_amount NUMERIC(15, 2) NOT NULL DEFAULT 0,
+    target_date DATE,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -142,7 +153,7 @@ CREATE TABLE savings_goals (
         ON DELETE CASCADE,
 
     CONSTRAINT chk_savings_goals_name
-        CHECK (BTRIM(name) <> ''),
+        CHECK (BTRIM(goal_name) <> ''),
 
     CONSTRAINT chk_savings_target
         CHECK (
@@ -152,8 +163,8 @@ CREATE TABLE savings_goals (
 
     CONSTRAINT chk_savings_amount
         CHECK (
-            saved_amount >= 0
-            AND saved_amount <= 9999999999999.99
+            current_amount >= 0
+            AND current_amount <= 9999999999999.99
         )
 );
 
@@ -166,12 +177,10 @@ ON savings_goals (user_id);
 -- ============================================
 
 CREATE TABLE budgets (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    user_id INTEGER NOT NULL,
-    category_id INTEGER NOT NULL,
-
-    category_type VARCHAR(10) NOT NULL DEFAULT 'expense',
+    user_id BIGINT NOT NULL,
+    category_id BIGINT NOT NULL,
 
     limit_amount NUMERIC(15, 2) NOT NULL,
     month SMALLINT NOT NULL,
@@ -186,13 +195,10 @@ CREATE TABLE budgets (
         ON DELETE CASCADE,
 
     CONSTRAINT fk_budgets_category
-        FOREIGN KEY (user_id, category_id, category_type)
-        REFERENCES categories(user_id, id, type)
+        FOREIGN KEY (user_id, category_id)
+        REFERENCES categories(user_id, id)
         ON DELETE RESTRICT
         ON UPDATE RESTRICT,
-
-    CONSTRAINT chk_budgets_category_type
-        CHECK (category_type = 'expense'),
 
     CONSTRAINT chk_budgets_limit
         CHECK (
@@ -219,15 +225,16 @@ ON budgets (user_id, year, month);
 -- ============================================
 
 CREATE TABLE bills (
-    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    user_id INTEGER NOT NULL,
-    name VARCHAR(100) NOT NULL,
+    user_id BIGINT NOT NULL,
+    bill_name VARCHAR(120) NOT NULL,
 
     amount NUMERIC(15, 2) NOT NULL,
     due_date DATE NOT NULL,
 
-    status VARCHAR(15) NOT NULL DEFAULT 'belum_lunas',
+    status VARCHAR(11) NOT NULL DEFAULT 'belum_lunas',
+    notes VARCHAR(255),
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -238,7 +245,7 @@ CREATE TABLE bills (
         ON DELETE CASCADE,
 
     CONSTRAINT chk_bills_name
-        CHECK (BTRIM(name) <> ''),
+        CHECK (BTRIM(bill_name) <> ''),
 
     CONSTRAINT chk_bills_amount
         CHECK (
@@ -255,14 +262,107 @@ ON bills (user_id, due_date);
 
 
 -- ============================================
+-- VALIDASI KATEGORI ANGGARAN
+-- Anggaran hanya menggunakan kategori expense
+-- ============================================
+
+CREATE OR REPLACE FUNCTION validate_budget_category()
+RETURNS TRIGGER AS $$
+DECLARE
+    selected_type VARCHAR(7);
+BEGIN
+
+    SELECT type
+    INTO selected_type
+    FROM categories
+    WHERE id = NEW.category_id
+      AND user_id = NEW.user_id
+    FOR SHARE;
+
+    IF NOT FOUND THEN
+
+        RAISE EXCEPTION
+            'Kategori tidak ditemukan atau bukan milik pengguna.'
+            USING ERRCODE = '23503';
+
+    END IF;
+
+    IF selected_type <> 'expense' THEN
+
+        RAISE EXCEPTION
+            'Anggaran hanya dapat menggunakan kategori pengeluaran.'
+            USING ERRCODE = '23514';
+
+    END IF;
+
+    RETURN NEW;
+
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_validate_budget_category
+BEFORE INSERT OR UPDATE OF user_id, category_id
+ON budgets
+FOR EACH ROW
+EXECUTE FUNCTION validate_budget_category();
+
+
+-- ============================================
+-- PERLINDUNGAN TIPE KATEGORI
+-- Menjaga konsistensi transaksi dan anggaran
+-- ============================================
+
+CREATE OR REPLACE FUNCTION protect_category_type()
+RETURNS TRIGGER AS $$
+BEGIN
+
+    IF NEW.type IS DISTINCT FROM OLD.type THEN
+
+        IF EXISTS (
+            SELECT 1
+            FROM transactions
+            WHERE category_id = OLD.id
+              AND user_id = OLD.user_id
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM budgets
+            WHERE category_id = OLD.id
+              AND user_id = OLD.user_id
+        ) THEN
+
+            RAISE EXCEPTION
+                'Tipe kategori tidak dapat diubah karena masih digunakan oleh transaksi atau anggaran.'
+                USING ERRCODE = '23514';
+
+        END IF;
+
+    END IF;
+
+    RETURN NEW;
+
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_protect_category_type
+BEFORE UPDATE OF type
+ON categories
+FOR EACH ROW
+EXECUTE FUNCTION protect_category_type();
+
+
+-- ============================================
 -- OTOMATIS MEMPERBARUI UPDATED_AT
 -- ============================================
 
 CREATE OR REPLACE FUNCTION set_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN
+
     NEW.updated_at = NOW();
+
     RETURN NEW;
+
 END;
 $$ LANGUAGE plpgsql;
 
@@ -272,29 +372,35 @@ BEFORE UPDATE ON users
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
 
+
 CREATE TRIGGER trg_categories_updated_at
 BEFORE UPDATE ON categories
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
+
 
 CREATE TRIGGER trg_transactions_updated_at
 BEFORE UPDATE ON transactions
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
 
+
 CREATE TRIGGER trg_savings_goals_updated_at
 BEFORE UPDATE ON savings_goals
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
+
 
 CREATE TRIGGER trg_budgets_updated_at
 BEFORE UPDATE ON budgets
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
 
+
 CREATE TRIGGER trg_bills_updated_at
 BEFORE UPDATE ON bills
 FOR EACH ROW
 EXECUTE FUNCTION set_updated_at();
+
 
 COMMIT;
