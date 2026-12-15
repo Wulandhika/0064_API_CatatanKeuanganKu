@@ -2,14 +2,35 @@
 const { pool } = require("../config/db");
 
 const {
-    verifyAccessToken
+    validateUserId,
+    verifyAccessToken,
+    compareAccessSession
 } = require("../utils/token");
+
+// ============================================
+// KONSTANTA AUTENTIKASI
+// ============================================
+
+const MAX_TOKEN_LENGTH = 4096;
+
+const BEARER_PATTERN =
+    /^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
 // ============================================
 // RESPONSE UNAUTHORIZED
 // ============================================
 
 function unauthorized(res, message, code) {
+
+    res.setHeader(
+        "Cache-Control",
+        "no-store"
+    );
+
+    res.setHeader(
+        "WWW-Authenticate",
+        "Bearer"
+    );
 
     return res.status(401).json({
 
@@ -24,6 +45,7 @@ function unauthorized(res, message, code) {
 
 // ============================================
 // MIDDLEWARE AUTENTIKASI
+// REQ-F05, REQ-F06, REQ-NF07, REQ-NF08
 // ============================================
 
 async function authMiddleware(req, res, next) {
@@ -32,7 +54,8 @@ async function authMiddleware(req, res, next) {
     // MEMERIKSA AUTHORIZATION HEADER
     // ========================================
 
-    const authorization = req.headers.authorization;
+    const authorization =
+        req.headers.authorization;
 
     if (
         typeof authorization !== "string" ||
@@ -54,12 +77,9 @@ async function authMiddleware(req, res, next) {
     // MENGAMBIL BEARER TOKEN
     // ========================================
 
-    const bearerPattern =
-        /^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
-
     const match = authorization
         .trim()
-        .match(bearerPattern);
+        .match(BEARER_PATTERN);
 
     if (!match) {
 
@@ -76,7 +96,7 @@ async function authMiddleware(req, res, next) {
 
     const accessToken = match[1];
 
-    if (accessToken.length > 4096) {
+    if (accessToken.length > MAX_TOKEN_LENGTH) {
 
         return unauthorized(
 
@@ -103,7 +123,9 @@ async function authMiddleware(req, res, next) {
 
     } catch (error) {
 
-        if (error.name === "TokenExpiredError") {
+        if (
+            error.name === "TokenExpiredError"
+        ) {
 
             return unauthorized(
 
@@ -128,7 +150,7 @@ async function authMiddleware(req, res, next) {
     }
 
     // ========================================
-    // MEMERIKSA PENGGUNA DAN SESI DATABASE
+    // MEMERIKSA AKUN DAN SESI DATABASE
     // ========================================
 
     try {
@@ -140,22 +162,19 @@ async function authMiddleware(req, res, next) {
                 id,
                 name,
                 email,
-                refresh_sessions -> ($2::text)
-                    AS active_session
+                refresh_token_hash,
+                refresh_expires_at
             FROM users
             WHERE id = $1
             LIMIT 1
             `,
 
-            [
-                payload.userId,
-                payload.sessionId
-            ]
+            [payload.userId]
 
         );
 
         // ====================================
-        // PENGGUNA TIDAK DITEMUKAN
+        // MEMERIKSA KEBERADAAN AKUN
         // ====================================
 
         if (result.rowCount === 0) {
@@ -173,16 +192,13 @@ async function authMiddleware(req, res, next) {
 
         const user = result.rows[0];
 
-        const activeSession = user.active_session;
-
         // ====================================
-        // MEMERIKSA SESI LOGIN
+        // MEMERIKSA SESI AKTIF
         // ====================================
 
         if (
-            !activeSession ||
-            typeof activeSession !== "object" ||
-            Array.isArray(activeSession)
+            !user.refresh_token_hash ||
+            !user.refresh_expires_at
         ) {
 
             return unauthorized(
@@ -197,42 +213,13 @@ async function authMiddleware(req, res, next) {
         }
 
         // ====================================
-        // MEMERIKSA MASA BERLAKU SESI
-        // ====================================
-
-        const sessionExpiresAt =
-            activeSession.expires_at;
-
-        const currentTime = Math.floor(
-            Date.now() / 1000
-        );
-
-        if (
-            !Number.isSafeInteger(
-                sessionExpiresAt
-            ) ||
-            sessionExpiresAt <= currentTime
-        ) {
-
-            return unauthorized(
-
-                res,
-
-                "Sesi login telah berakhir. Silakan login kembali.",
-
-                "SESSION_EXPIRED"
-
-            );
-        }
-
-        // ====================================
-        // MEMERIKSA HASH REFRESH TOKEN
+        // MEMERIKSA FORMAT HASH
         // ====================================
 
         if (
-            typeof activeSession.token_hash !== "string" ||
-            !/^[0-9a-f]{64}$/i.test(
-                activeSession.token_hash
+            typeof user.refresh_token_hash !== "string" ||
+            !/^[0-9a-f]{64}$/.test(
+                user.refresh_token_hash
             )
         ) {
 
@@ -248,12 +235,92 @@ async function authMiddleware(req, res, next) {
         }
 
         // ====================================
+        // MEMERIKSA MASA BERLAKU SESI
+        // ====================================
+
+        const sessionExpiresAt = new Date(
+
+            user.refresh_expires_at
+
+        ).getTime();
+
+        if (
+            !Number.isFinite(sessionExpiresAt) ||
+            sessionExpiresAt <= Date.now()
+        ) {
+
+            return unauthorized(
+
+                res,
+
+                "Sesi login telah berakhir. Silakan login kembali.",
+
+                "SESSION_EXPIRED"
+
+            );
+        }
+
+        // ====================================
+        // MEMERIKSA KESESUAIAN SESI TOKEN
+        // ====================================
+
+        const sessionMatches =
+            compareAccessSession(
+
+                payload.sessionBinding,
+
+                user.refresh_token_hash
+
+            );
+
+        if (!sessionMatches) {
+
+            return unauthorized(
+
+                res,
+
+                "Access token sudah tidak berlaku.",
+
+                "ACCESS_TOKEN_REPLACED"
+
+            );
+        }
+
+        // ====================================
+        // MEMASTIKAN ACCESS TOKEN BELUM EXPIRED
+        // ====================================
+
+        if (
+            payload.expiresAt <=
+            Math.floor(Date.now() / 1000)
+        ) {
+
+            return unauthorized(
+
+                res,
+
+                "Sesi akses telah berakhir.",
+
+                "ACCESS_TOKEN_EXPIRED"
+
+            );
+        }
+
+        // ====================================
+        // VALIDASI IDENTITAS BIGINT
+        // ====================================
+
+        const userId = validateUserId(
+            user.id
+        );
+
+        // ====================================
         // MENETAPKAN IDENTITAS AKUN AKTIF
         // ====================================
 
         req.user = Object.freeze({
 
-            id: user.id,
+            id: userId,
 
             name: user.name,
 
@@ -261,17 +328,32 @@ async function authMiddleware(req, res, next) {
 
         });
 
+        // ====================================
+        // MENETAPKAN INFORMASI SESI
+        // ====================================
+
         req.auth = Object.freeze({
 
-            userId: user.id,
+            userId: userId,
 
             sessionId: payload.sessionId,
+
+            sessionBinding:
+                payload.sessionBinding,
 
             tokenId: payload.tokenId,
 
             expiresAt: payload.expiresAt
 
         });
+
+        // Mencegah response data pribadi
+        // disimpan oleh HTTP cache.
+
+        res.setHeader(
+            "Cache-Control",
+            "no-store"
+        );
 
         // ====================================
         // MELANJUTKAN REQUEST
@@ -280,6 +362,9 @@ async function authMiddleware(req, res, next) {
         return next();
 
     } catch (error) {
+
+        // Kesalahan database diteruskan
+        // ke global error handler.
 
         return next(error);
     }
