@@ -8,6 +8,13 @@ const { rateLimit } = require("express-rate-limit");
 
 const { pool } = require("./config/db");
 
+// ============================================
+// IMPORT API ROUTES
+// ============================================
+
+const authRoutes = require("./routes/authRoutes");
+const categoryRoutes = require("./routes/categoryRoutes");
+
 const app = express();
 
 // ============================================
@@ -46,16 +53,26 @@ app.use(
 // ============================================
 
 const apiLimiter = rateLimit({
+
     windowMs: 15 * 60 * 1000,
+
     limit: 300,
 
     standardHeaders: "draft-7",
+
     legacyHeaders: false,
 
     message: {
+
         success: false,
-        message: "Terlalu banyak permintaan. Silakan coba lagi nanti."
+
+        message:
+            "Terlalu banyak permintaan. Silakan coba lagi nanti.",
+
+        code: "API_RATE_LIMIT"
+
     }
+
 });
 
 app.use("/api", apiLimiter);
@@ -65,11 +82,18 @@ app.use("/api", apiLimiter);
 // ============================================
 
 app.get("/", (req, res) => {
+
     return res.status(200).json({
+
         success: true,
-        message: "Selamat datang di API CatatanKeuanganKu",
+
+        message:
+            "Selamat datang di API CatatanKeuanganKu",
+
         application: "CatatanKeuanganKu",
+
         version: "1.0.0"
+
     });
 });
 
@@ -77,52 +101,90 @@ app.get("/", (req, res) => {
 // HEALTH CHECK
 // ============================================
 
-app.get("/api/v1/health", async (req, res) => {
+async function healthCheck(req, res) {
+
+    res.setHeader(
+        "Cache-Control",
+        "no-store"
+    );
+
     try {
+
         await pool.query("SELECT 1");
 
         return res.status(200).json({
+
             success: true,
-            message: "Server dan database berjalan dengan baik",
+
+            message:
+                "Server dan database berjalan dengan baik",
+
             server: "online",
+
             database: "connected"
+
         });
 
     } catch (error) {
 
         console.error(
             "Health check error:",
-            error.message
+            error.code || "DATABASE_ERROR"
         );
 
         return res.status(503).json({
+
             success: false,
-            message: "Database belum terhubung",
+
+            message:
+                "Database belum terhubung",
+
             server: "online",
+
             database: "disconnected"
+
         });
     }
-});
+}
+
+// Endpoint health check utama.
+
+app.get("/api/health", healthCheck);
+
+// Mempertahankan endpoint pengujian sebelumnya.
+
+app.get("/api/v1/health", healthCheck);
 
 // ============================================
 // API ROUTES
+// Sesuai SRS FIX Bab 6.9
 // ============================================
 
-// Route autentikasi akan ditambahkan di sini.
+// 1. AUTENTIKASI
 
-// Route kategori akan ditambahkan di sini.
+app.use("/api/auth", authRoutes);
 
-// Route transaksi akan ditambahkan di sini.
+// 2. KATEGORI
 
-// Route target tabungan akan ditambahkan di sini.
+app.use("/api/categories", categoryRoutes);
 
-// Route anggaran akan ditambahkan di sini.
+// 3. TRANSAKSI
+// app.use("/api/transactions", transactionRoutes);
 
-// Route tagihan akan ditambahkan di sini.
+// 4. TARGET TABUNGAN
+// app.use("/api/savings-goals", savingsGoalRoutes);
 
-// Route dashboard akan ditambahkan di sini.
+// 5. ANGGARAN BULANAN
+// app.use("/api/budgets", budgetRoutes);
 
-// Route profil akan ditambahkan di sini.
+// 6. TAGIHAN
+// app.use("/api/bills", billRoutes);
+
+// 7. DASHBOARD
+// app.use("/api/dashboard", dashboardRoutes);
+
+// 8. PROFIL PENGGUNA
+// app.use("/api/me", profileRoutes);
 
 // ============================================
 // NOT FOUND HANDLER
@@ -131,8 +193,13 @@ app.get("/api/v1/health", async (req, res) => {
 app.use((req, res) => {
 
     return res.status(404).json({
+
         success: false,
-        message: "Endpoint tidak ditemukan"
+
+        message: "Endpoint tidak ditemukan.",
+
+        code: "ENDPOINT_NOT_FOUND"
+
     });
 });
 
@@ -142,44 +209,94 @@ app.use((req, res) => {
 
 app.use((error, req, res, next) => {
 
-    console.error("Application error:", error.message);
+    // Tidak mencatat password, token,
+    // request body, atau detail sensitif.
+
+    console.error(
+
+        "Application error:",
+
+        error.name || "Error",
+
+        error.code || error.type || "INTERNAL_ERROR"
+
+    );
 
     if (res.headersSent) {
+
         return next(error);
     }
+
+    // ========================================
+    // FORMAT JSON TIDAK VALID
+    // ========================================
 
     if (error.type === "entity.parse.failed") {
 
         return res.status(400).json({
+
             success: false,
-            message: "Format JSON tidak valid"
+
+            message: "Format JSON tidak valid.",
+
+            code: "INVALID_JSON"
+
         });
     }
+
+    // ========================================
+    // REQUEST BODY TERLALU BESAR
+    // ========================================
 
     if (error.type === "entity.too.large") {
 
         return res.status(413).json({
+
             success: false,
-            message: "Ukuran request terlalu besar"
+
+            message: "Ukuran request terlalu besar.",
+
+            code: "PAYLOAD_TOO_LARGE"
+
         });
     }
 
-    const status = error.status || error.statusCode;
+    // ========================================
+    // CLIENT ERROR
+    // ========================================
+
+    const status =
+        error.status || error.statusCode;
 
     if (
         Number.isInteger(status) &&
         status >= 400 &&
         status < 500
     ) {
+
         return res.status(status).json({
+
             success: false,
-            message: "Permintaan tidak dapat diproses"
+
+            message: "Permintaan tidak dapat diproses.",
+
+            code: "REQUEST_ERROR"
+
         });
     }
 
+    // ========================================
+    // INTERNAL SERVER ERROR
+    // ========================================
+
     return res.status(500).json({
+
         success: false,
-        message: "Terjadi kesalahan pada server"
+
+        message: "Terjadi kesalahan pada server.",
+
+        code: "INTERNAL_SERVER_ERROR"
+
     });
 });
 
