@@ -17,6 +17,7 @@ const categoryRoutes = require("./routes/categoryRoutes");
 const transactionRoutes = require("./routes/transactionRoutes");
 const savingsGoalRoutes = require("./routes/savingsGoalRoutes");
 const budgetRoutes = require("./routes/budgetRoutes");
+const billRoutes = require("./routes/billRoutes");
 
 const app = express();
 
@@ -184,7 +185,8 @@ app.use("/api/savings-goals", savingsGoalRoutes);
 app.use("/api/budgets", budgetRoutes);
 
 // 6. TAGIHAN
-// app.use("/api/bills", billRoutes);
+
+app.use("/api/bills", billRoutes);
 
 // 7. DASHBOARD
 // app.use("/api/dashboard", dashboardRoutes);
