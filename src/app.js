@@ -19,6 +19,7 @@ const savingsGoalRoutes = require("./routes/savingsGoalRoutes");
 const budgetRoutes = require("./routes/budgetRoutes");
 const billRoutes = require("./routes/billRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
+const profileRoutes = require("./routes/profileRoutes");
 
 const app = express();
 
@@ -194,7 +195,8 @@ app.use("/api/bills", billRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 
 // 8. PROFIL PENGGUNA
-// app.use("/api/me", profileRoutes);
+
+app.use("/api/me", profileRoutes);
 
 // ============================================
 // NOT FOUND HANDLER
