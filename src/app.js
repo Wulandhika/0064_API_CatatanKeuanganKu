@@ -18,6 +18,7 @@ const transactionRoutes = require("./routes/transactionRoutes");
 const savingsGoalRoutes = require("./routes/savingsGoalRoutes");
 const budgetRoutes = require("./routes/budgetRoutes");
 const billRoutes = require("./routes/billRoutes");
+const dashboardRoutes = require("./routes/dashboardRoutes");
 
 const app = express();
 
@@ -189,7 +190,8 @@ app.use("/api/budgets", budgetRoutes);
 app.use("/api/bills", billRoutes);
 
 // 7. DASHBOARD
-// app.use("/api/dashboard", dashboardRoutes);
+
+app.use("/api/dashboard", dashboardRoutes);
 
 // 8. PROFIL PENGGUNA
 // app.use("/api/me", profileRoutes);
