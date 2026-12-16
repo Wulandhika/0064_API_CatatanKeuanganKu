@@ -14,6 +14,9 @@ const { pool } = require("./config/db");
 
 const authRoutes = require("./routes/authRoutes");
 const categoryRoutes = require("./routes/categoryRoutes");
+const transactionRoutes = require("./routes/transactionRoutes");
+const savingsGoalRoutes = require("./routes/savingsGoalRoutes");
+const budgetRoutes = require("./routes/budgetRoutes");
 
 const app = express();
 
@@ -169,13 +172,16 @@ app.use("/api/auth", authRoutes);
 app.use("/api/categories", categoryRoutes);
 
 // 3. TRANSAKSI
-// app.use("/api/transactions", transactionRoutes);
+
+app.use("/api/transactions", transactionRoutes);
 
 // 4. TARGET TABUNGAN
-// app.use("/api/savings-goals", savingsGoalRoutes);
+
+app.use("/api/savings-goals", savingsGoalRoutes);
 
 // 5. ANGGARAN BULANAN
-// app.use("/api/budgets", budgetRoutes);
+
+app.use("/api/budgets", budgetRoutes);
 
 // 6. TAGIHAN
 // app.use("/api/bills", billRoutes);
