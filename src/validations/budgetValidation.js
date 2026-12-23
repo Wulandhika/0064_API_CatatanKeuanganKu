@@ -5,6 +5,8 @@ const {
     query
 } = require("express-validator");
 
+const moneyValidation = require("./moneyValidation");
+
 const {
     validateUserId
 } = require("../utils/token");
@@ -156,64 +158,6 @@ function categoryIdValidation(
 }
 
 // ============================================
-// VALIDASI NOMINAL ANGGARAN
-// DECIMAL(15,2)
-// ============================================
-
-function limitAmountValidation(
-    isOptional = false
-) {
-
-    const validator = body("limit_amount");
-
-    if (isOptional) {
-
-        validator.optional();
-    }
-
-    return validator
-
-        .custom((value) => {
-
-            if (
-                typeof value !== "string" &&
-                typeof value !== "number"
-            ) {
-
-                throw new Error(
-                    "Nominal anggaran harus berupa angka."
-                );
-            }
-
-            const amount = String(value);
-
-            if (
-                !/^\d{1,13}(\.\d{1,2})?$/.test(amount)
-            ) {
-
-                throw new Error(
-                    "Format nominal anggaran tidak valid atau melebihi batas maksimal."
-                );
-            }
-
-            if (Number(amount) <= 0) {
-
-                throw new Error(
-                    "Nominal anggaran harus lebih dari nol."
-                );
-            }
-
-            return true;
-        })
-
-        .bail()
-
-        .customSanitizer(
-            value => String(value)
-        );
-}
-
-// ============================================
 // VALIDASI BILANGAN BULAT
 // ============================================
 
@@ -321,7 +265,7 @@ const createBudgetValidation = [
 
     categoryIdValidation(),
 
-    limitAmountValidation(),
+    moneyValidation("limit_amount", "Nominal anggaran"),
 
     monthValidation(),
 
@@ -464,7 +408,7 @@ const updateBudgetValidation = [
 
     categoryIdValidation(true),
 
-    limitAmountValidation(true),
+    moneyValidation("limit_amount", "Nominal anggaran", { optional: true }),
 
     monthValidation(true),
 

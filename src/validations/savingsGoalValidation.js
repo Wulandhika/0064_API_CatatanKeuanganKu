@@ -5,6 +5,8 @@ const {
     query
 } = require("express-validator");
 
+const moneyValidation = require("./moneyValidation");
+
 const {
     validateUserId
 } = require("../utils/token");
@@ -212,95 +214,6 @@ function goalNameValidation(
 }
 
 // ============================================
-// VALIDASI NOMINAL TARGET DAN TERKUMPUL
-// DECIMAL(15,2)
-// ============================================
-
-function moneyValidation(
-    field,
-    label,
-    allowZero = false,
-    isOptional = false
-) {
-
-    const validator = body(field);
-
-    if (isOptional) {
-
-        validator.optional();
-    }
-
-    return validator
-
-        .custom((value) => {
-
-            if (
-                typeof value !== "number" &&
-                typeof value !== "string"
-            ) {
-
-                throw new Error(
-                    `${label} harus berupa angka.`
-                );
-            }
-
-            const amount = String(value);
-
-            // Maksimal 13 digit bilangan bulat
-            // dan 2 digit desimal.
-
-            if (
-                !/^\d{1,13}(\.\d{1,2})?$/.test(amount)
-            ) {
-
-                throw new Error(
-                    `${label} tidak valid atau melebihi batas maksimal.`
-                );
-            }
-
-            const numericAmount =
-                Number(amount);
-
-            if (
-                !Number.isFinite(numericAmount)
-            ) {
-
-                throw new Error(
-                    `${label} tidak valid.`
-                );
-            }
-
-            if (
-                !allowZero &&
-                numericAmount <= 0
-            ) {
-
-                throw new Error(
-                    `${label} harus lebih dari nol.`
-                );
-            }
-
-            if (
-                allowZero &&
-                numericAmount < 0
-            ) {
-
-                throw new Error(
-                    `${label} tidak boleh negatif.`
-                );
-            }
-
-            return true;
-        })
-
-        .bail()
-
-        .customSanitizer(
-            value => String(value)
-        );
-}
-
-// ============================================
 // VALIDASI TANGGAL TARGET
 // ============================================
 
@@ -390,17 +303,7 @@ const createSavingsGoalValidation = [
 
     goalNameValidation(),
 
-    moneyValidation(
-
-        "target_amount",
-
-        "Nominal target",
-
-        false,
-
-        false
-
-    ),
+    moneyValidation("target_amount", "Nominal target"),
 
     targetDateValidation()
 
@@ -477,29 +380,12 @@ const updateSavingsGoalValidation = [
 
     goalNameValidation(true),
 
-    moneyValidation(
+    moneyValidation("target_amount", "Nominal target", { optional: true }),
 
-        "target_amount",
-
-        "Nominal target",
-
-        false,
-
-        true
-
-    ),
-
-    moneyValidation(
-
-        "current_amount",
-
-        "Nominal terkumpul",
-
-        true,
-
-        true
-
-    ),
+    moneyValidation("current_amount", "Nominal terkumpul", {
+        optional: true,
+        allowZero: true
+    }),
 
     targetDateValidation()
 

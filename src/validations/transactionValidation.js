@@ -5,6 +5,8 @@ const {
     query
 } = require("express-validator");
 
+const moneyValidation = require("./moneyValidation");
+
 const {
     validateUserId
 } = require("../utils/token");
@@ -189,67 +191,6 @@ function categoryIdValidation(
 }
 
 // ============================================
-// VALIDASI NOMINAL TRANSAKSI
-// DECIMAL(15,2)
-// ============================================
-
-function amountValidation(
-    isOptional = false
-) {
-
-    const validator = body("amount");
-
-    if (isOptional) {
-
-        validator.optional();
-    }
-
-    return validator
-
-        .custom((value) => {
-
-            if (
-                typeof value !== "number" &&
-                typeof value !== "string"
-            ) {
-
-                throw new Error(
-                    "Nominal transaksi harus berupa angka."
-                );
-            }
-
-            const amount = String(value);
-
-            // Maksimal 13 digit bilangan bulat
-            // dan 2 digit desimal.
-
-            if (
-                !/^\d{1,13}(\.\d{1,2})?$/.test(amount)
-            ) {
-
-                throw new Error(
-                    "Format nominal tidak valid atau melebihi batas maksimal."
-                );
-            }
-
-            if (Number(amount) <= 0) {
-
-                throw new Error(
-                    "Nominal transaksi harus lebih dari nol."
-                );
-            }
-
-            return true;
-        })
-
-        .bail()
-
-        .customSanitizer(
-            value => String(value)
-        );
-}
-
-// ============================================
 // VALIDASI TANGGAL TRANSAKSI
 // ============================================
 
@@ -342,7 +283,7 @@ const createTransactionValidation = [
 
     categoryIdValidation(),
 
-    amountValidation(),
+    moneyValidation("amount", "Nominal transaksi"),
 
     transactionDateValidation(),
 
@@ -570,7 +511,7 @@ const updateTransactionValidation = [
 
     categoryIdValidation(true),
 
-    amountValidation(true),
+    moneyValidation("amount", "Nominal transaksi", { optional: true }),
 
     transactionDateValidation(true),
 
